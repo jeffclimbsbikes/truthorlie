@@ -1,0 +1,12 @@
+# Behind a Traefik reverse proxy that discovers the app by these labels; the
+# deployer swaps in its real hostname. Read-only root: the app writes only to /data and /tmp.
+services:
+  web:
+    build: .
+    container_name: app-truthorlie
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.truthorlie.rule: Host(`truthorlie.localhost`)
+      traefik.http.services.truthorlie.loadbalancer.server.port: "8000"
+    volumes:
+      - ./data:/data:U

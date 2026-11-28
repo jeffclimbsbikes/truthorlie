@@ -1,0 +1,12 @@
+{
+  "name": "truthorlie",
+  "version": "1.0.0",
+  "description": "Truth or Lie? A bluffing game for two",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "DATA_DIR=./.data node server.js",
+    "test": "node --test tests/*.test.js"
+  }
+}
