@@ -13,7 +13,7 @@
     screen: 'home', // home | join | lobby/game (online) | local | deck
     name: ls.get('name', ''),
     code: null, data: null, es: null, connected: true,
-    local: null, gate: null, // pass & play
+    local: null, gate: null, arm: null, lnames: null, // pass & play; arm = the double-tap pending choice
     custom: null, newCat: 'object', err: '', joinCode: '',
     lastPhaseKey: null, lastScores: null,
   };
@@ -37,6 +37,7 @@
     wyr: { icon: '🤔', label: 'Would you rather', desc: 'Your real pick?' },
     custom: { icon: '⭐', label: 'Our cards', desc: 'Only your own' },
   };
+  const EMOJI_SEAT = ['🙋‍♀️', '🙋‍♂️', '🙋', '💁‍♀️', '💁‍♂️', '🧑‍🎤', '🦸', '🧙'];
   const WORD = { truth: 'Truth', lie: 'Lie' };
   const EMO = { truth: '😇', lie: '😈' };
 
@@ -135,7 +136,7 @@
     if (v.phase === 'reveal') {
       const last = v.history[v.history.length - 1];
       if (last) {
-        if (me === null || last.point === me) confetti(last.choice === last.guess ? ['🕵️', '✨', '🎉', '⭐'] : ['😈', '🎭', '✨', '🎉']);
+        if (me === null || last.gains[me] > 0) confetti(last.gains[last.teller] ? ['😈', '🎭', '✨', '🎉'] : ['🕵️', '✨', '🎉', '⭐']);
         buzz(80);
       }
       if (v.winner !== null) setTimeout(() => confetti(['🏆', '👑', '🎉', '💖', '⭐']), 400);
@@ -147,29 +148,73 @@
     const all = Game.allCards(window.DECK, window.PICS, S.custom || ls.get('customCache', []));
     return Game.drawFrom(all, modes, S.local.used, (n) => Math.floor(Math.random() * n));
   }
-  function startLocal(n0, n1, target, modes) {
+  // Who must take the phone next. {seat, say} = a person (say: the teller should speak first); {all} = the reveal.
+  function gateFor(st, say) {
+    if (st.phase === 'choose') return { seat: st.teller };
+    if (st.phase === 'guess') return { seat: Game.pending(st)[0], say: !!say };
+    return { all: true };
+  }
+  function startLocal(names, target, modes) {
     const st = Game.newState();
-    st.players = [{ name: n0 || 'Player 1' }, { name: n1 || 'Player 2' }];
+    st.players = names.map((n, i) => ({ name: n || 'Player ' + (i + 1) }));
+    st.scores = names.map(() => 0);
     st.target = target;
     st.modes = modes;
     S.local = { st, used: [] };
     const err = Game.apply(st, 0, { type: 'start' }, localDraw);
     if (err) { S.local = null; toast(err); return false; }
-    S.gate = 'teller';
+    S.gate = gateFor(st);
     S.lastPhaseKey = st.round + ':' + st.phase;
     saveLocal();
     return true;
   }
-  function saveLocal() { ls.set('local', S.local ? { ...S.local, gate: S.gate } : null); }
+  function saveLocal() { ls.set('local', S.local ? { st: S.local.st, used: S.local.used } : null); }
   function localAct(type, extra) {
     const st = S.local.st;
-    const seat = type === 'guess' ? 1 - st.teller : st.teller;
+    const seat = type === 'guess' ? Game.pending(st)[0] : st.teller;
     const err = Game.apply(st, seat, { type, ...extra }, localDraw);
     if (err) return toast(err);
-    if (type === 'next' || type === 'rematch') S.gate = 'teller';
+    if (['lock', 'guess', 'next', 'rematch'].includes(type)) { S.gate = gateFor(st, type === 'lock'); S.flipped = null; document.getElementById('fx').innerHTML = ''; }
     onState(st, null);
     saveLocal();
     render();
+  }
+  // The seat whose eyes are on the screen right now (null = everyone, e.g. the reveal).
+  function viewerSeat() {
+    if (S.screen === 'online') return S.data ? S.data.you : null;
+    const st = S.local.st;
+    return st.phase === 'choose' ? st.teller : st.phase === 'guess' ? Game.pending(st)[0] : null;
+  }
+
+  // ---------------- double-tap commit ----------------
+  const armKey = (v, me) => `${v.round}:${v.phase}:${me}`;
+  function announce(msg) { const el = document.getElementById('sr'); if (el) el.textContent = msg; }
+  function disarm() { if (S.arm) { S.arm = null; clearTimeout(S.armTimer); announce(''); } }
+  function pick(kind, choice, key) {
+    const prev = S.arm && S.arm.key === key ? S.arm : null;
+    const r = Game.tap(prev, choice, Date.now());
+    if (r.commit) {
+      disarm(); buzz();
+      return act(kind, kind === 'lock' ? { choice } : { guess: choice });
+    }
+    if (r.arm === prev) return;
+    clearTimeout(S.armTimer);
+    S.arm = { ...r.arm, key };
+    const armed = S.arm;
+    S.armTimer = setTimeout(() => { if (S.arm === armed) { S.arm = null; announce(''); render(); } }, Game.ARM_MS);
+    buzz(15);
+    render();
+    announce(`${WORD[choice]} selected. Tap ${WORD[choice]} again to lock in.`);
+  }
+  function choiceButtons(kind, v, me) {
+    const key = armKey(v, me);
+    const live = S.arm && S.arm.key === key ? S.arm : null;
+    return `<div class="big-choice">${['truth', 'lie'].map((c) => {
+      const armed = !!live && live.choice === c;
+      const hint = armed ? 'Tap again to lock in' : kind === 'lock' ? CAT[v.card.c][c === 'truth' ? 'tell' : 'lie'] : 'Tap to pick';
+      return `<button id="c-${c}" class="choice ${c}${armed ? ' armed' : live ? ' dim' : ''}" data-act="pick" data-kind="${kind}" data-key="${key}" data-v="${c}" aria-pressed="${armed}">
+        <span class="em">${EMO[c]}</span>${WORD[c].toUpperCase()}<small>${hint}</small></button>`;
+    }).join('')}</div>`;
   }
 
   // ---------------- rendering ----------------
@@ -194,47 +239,49 @@
   }
 
   function scoreboard(v, me, online) {
-    const tile = (i) => {
-      const p = v.players[i];
+    const tile = (p, i) => {
       const teller = v.phase !== 'lobby' && v.teller === i;
+      const done = v.phase === 'guess' && (v.guessed || []).includes(i);
       return `<div class="p${teller ? ' teller' : ''}">
         ${online ? `<span class="dot${online[i] ? ' on' : ''}" title="${online[i] ? 'online' : 'offline'}"></span>` : ''}
-        <div class="name">${esc(p ? p.name : '…')}${me === i ? ' <span class="you">(you)</span>' : ''}</div>
+        <div class="name">${esc(p.name)}${me === i ? ' <span class="you">(you)</span>' : ''}</div>
         <div class="pts" data-pts="${i}">${v.scores[i]}</div>
-        <div class="role">${v.phase === 'lobby' ? '' : teller ? '🗣️ Teller' : '🕵️ Guesser'}</div>
+        <div class="role">${teller ? '🗣️ Teller' : done ? '✓ locked in' : ''}</div>
       </div>`;
     };
-    return `<div class="scores">${tile(0)}<div class="vs"><span>ROUND</span><b>${v.round || '–'}</b><span>${v.target ? 'to ' + v.target : '∞'}</span></div>${tile(1)}</div>`;
+    return `<div class="roundline">Round <b>${v.round || '–'}</b> · ${v.target ? 'first to ' + v.target : 'endless'}</div>
+      <div class="scores">${v.players.map(tile).join('')}</div>`;
   }
 
   function historyHTML(v) {
     if (!v.history.length) return '';
     const name = (i) => esc(v.players[i] ? v.players[i].name : '?');
-    const rows = v.history.slice().reverse().map((h) => `
+    const rows = v.history.slice().reverse().map((h) => {
+      const calls = Object.entries(h.guesses).map(([g, w]) => `${name(g)} ${w === h.choice ? '✓' : '✗'}`).join(', ');
+      const gained = h.gains.map((n, i) => (n ? `+${n} ${name(i)}` : '')).filter(Boolean).join(' · ');
+      return `
       <div class="h">
         ${h.card.img ? `<img class="thumb" src="${esc(h.card.img)}" alt="">` : `<div class="e">${esc(h.card.e)}</div>`}
         <div class="body">
           <div class="t">${esc(h.card.t)}</div>
-          <div class="muted small">R${h.round} · ${name(h.teller)} ${EMO[h.choice]} ${h.choice === 'truth' ? 'told the truth' : 'lied'} · ${name(1 - h.teller)} said ${WORD[h.guess]}</div>
+          <div class="muted small">R${h.round} · ${name(h.teller)} ${EMO[h.choice]} ${h.choice === 'truth' ? 'told the truth' : 'lied'} · ${calls}</div>
         </div>
-        <div class="pt">+1 ${name(h.point)}</div>
-      </div>`).join('');
-    return `<details class="hist"><summary><span>📜 Round history</span><span class="muted">${v.history.length}</span></summary><div class="hist-list">${rows}</div></details>`;
+        <div class="pt">${gained}</div>
+      </div>`;
+    }).join('');
+    return `<button class="hist-toggle" data-act="toggle-hist" aria-expanded="${!!S.showHist}"><span>📜 Round history</span><span class="muted">${v.history.length} ${S.showHist ? '▲' : '▼'}</span></button>
+      ${S.showHist ? `<div class="hist-list">${rows}</div>` : ''}`;
   }
 
-  function roundHTML(v, me, local) {
-    const tN = esc(v.players[v.teller].name), gN = esc(v.players[1 - v.teller].name);
+  function roundHTML(v, me) {
+    const tN = esc(v.players[v.teller].name);
     const isTeller = me === v.teller;
     if (v.phase === 'choose') {
       if (isTeller) {
         return `
-          <div class="say"><h3>Your secret card 🤫</h3><p>Only you can see this.</p></div>
+          <div class="say"><h3>Your secret card 🤫</h3><p>Only you can see it. Pick Truth or Lie, then say it out loud.</p></div>
           ${cardHTML(v.card, false)}
-          <div class="say"><h3>Truth or lie?</h3><p>Pick secretly, then say it out loud.</p></div>
-          <div class="big-choice">
-            <button class="choice truth" data-act="lock" data-v="truth"><span class="em">😇</span>TRUTH<small>${CAT[v.card.c].tell}</small></button>
-            <button class="choice lie" data-act="lock" data-v="lie"><span class="em">😈</span>LIE<small>${CAT[v.card.c].lie}</small></button>
-          </div>
+          ${choiceButtons('lock', v, me)}
           <div class="center" style="margin-top:10px"><button class="link" data-act="redraw">↻ Draw a different card</button></div>`;
       }
       return `
@@ -243,44 +290,51 @@
         <p>Get your lie detector ready 🕵️</p></div>`;
     }
     if (v.phase === 'guess') {
-      if (me === v.teller) {
+      const total = v.players.length - 1;
+      const have = (v.guessed || []).length;
+      if (isTeller) {
         const c = v.choice;
         return `
           <div class="say"><span class="badge ${c}">${EMO[c]} YOU CHOSE ${c.toUpperCase()}</span></div>
           ${cardHTML(v.card, false)}
-          <div class="say"><h3>${c === 'truth' ? 'Now say it exactly as it is! 😇' : 'Now make something up! 😈'}</h3>
-          <p>${c === 'truth' ? CAT[v.card.c].tell : CAT[v.card.c].lie}. Keep a straight face…</p></div>
-          ${local
-            ? `<button class="btn primary" data-act="gate-guesser">I said it — pass to ${gN} 📱</button>`
-            : `<p class="center muted">Waiting for ${gN} to guess<span class="waiting-dots"></span></p>`}`;
+          <div class="say"><h3>${c === 'truth' ? 'Say it exactly as it is! 😇' : 'Now make something up! 😈'}</h3>
+          <p>${c === 'truth' ? CAT[v.card.c].tell : CAT[v.card.c].lie}. Keep a straight face…</p>
+          <p>${have} of ${total} locked in<span class="waiting-dots"></span></p></div>`;
+      }
+      if (v.guesses && me in v.guesses) {
+        return `
+          ${cardHTML(null, true, { backLabel: 'LOCKED IN 🔒' })}
+          <div class="say"><h3>Your guess is in! 🔒</h3>
+          <p>${have} of ${total} locked in<span class="waiting-dots"></span></p></div>`;
       }
       return `
-        ${cardHTML(null, true, { backLabel: 'LOCKED IN 🔒' })}
-        <div class="say"><h3>${tN} has locked in! 🔒</h3><p>Listen to what ${tN} says… is it real?</p></div>
-        <div class="big-choice">
-          <button class="choice truth" data-act="guess" data-v="truth"><span class="em">😇</span>TRUTH</button>
-          <button class="choice lie" data-act="guess" data-v="lie"><span class="em">😈</span>LIE</button>
-        </div>`;
+        ${cardHTML(null, true, { backLabel: tN.toUpperCase() + ' LOCKED IN 🔒' })}
+        <div class="say"><h3>Is ${tN} telling the truth?</h3><p>Pick one, then tap it again to lock in.</p></div>
+        ${choiceButtons('guess', v, me)}`;
     }
     if (v.phase === 'reveal') {
       const last = v.history[v.history.length - 1];
-      const caught = last.choice === last.guess;
-      const winnerName = v.winner !== null ? esc(v.players[v.winner].name) : '';
-      const nextTeller = esc(v.players[1 - v.teller].name);
-      const banner = caught
-        ? `<div class="result caught"><div class="em">🕵️</div><h2>${gN} saw right through it!</h2><p>+1 point for ${gN}</p></div>`
-        : `<div class="result fooled"><div class="em">🎭</div><h2>${tN} fooled ${gN}!</h2><p>+1 point for ${tN}</p></div>`;
+      const nm = (i) => esc(v.players[i].name);
+      const guessers = Object.keys(last.guesses).map(Number);
+      const fooled = guessers.filter((g) => last.guesses[g] !== last.choice);
+      let head;
+      if (!fooled.length) head = guessers.length === 1 ? `${nm(guessers[0])} saw right through it!` : 'Nobody fell for it!';
+      else if (fooled.length === guessers.length) head = guessers.length === 1 ? `${tN} fooled ${nm(guessers[0])}!` : `${tN} fooled everyone!`;
+      else head = `${tN} fooled ${fooled.length} of ${guessers.length}!`;
+      const rows = guessers.map((g) => `<div class="rrow"><span>${nm(g)}</span><span>${EMO[last.guesses[g]]} ${WORD[last.guesses[g]]} ${last.guesses[g] === last.choice ? '✓' : '✗'}</span><b>${last.gains[g] ? '+' + last.gains[g] : ''}</b></div>`).join('');
+      const banner = `<div class="result ${fooled.length ? 'fooled' : 'caught'}"><div class="em">${fooled.length ? '🎭' : '🕵️'}</div><h2>${head}</h2>
+        <div class="rrows">${rows}<div class="rrow"><span>${tN} (Teller)</span><span></span><b>${last.gains[v.teller] ? '+' + last.gains[v.teller] : ''}</b></div></div></div>`;
+      const ranked = v.players.map((p, i) => ({ n: esc(p.name), s: v.scores[i] })).sort((a, b) => b.s - a.s).map((x) => `${x.n} ${x.s}`).join(' · ');
+      const nextTeller = esc(v.players[(v.teller + 1) % v.players.length].name);
       return `
-        ${v.winner !== null ? `<div class="winner"><div class="em">🏆</div><h2>${winnerName} wins!</h2><p class="muted">Final score ${v.scores[0]} – ${v.scores[1]}</p></div>` : banner}
-        <div class="say">
-          <span class="badge ${last.choice}">${EMO[last.choice]} ${tN} ${last.choice === 'truth' ? 'told the TRUTH' : 'LIED'}</span>
-          <p>${gN} guessed <b>${WORD[last.guess]}</b>. Here’s the real card:</p>
-        </div>
+        ${v.winner !== null ? `<div class="winner"><div class="em">🏆</div><h2>${nm(v.winner)} wins!</h2><p class="muted">${ranked}</p></div>` : banner}
+        <div class="say"><span class="badge ${last.choice}">${EMO[last.choice]} ${tN} ${last.choice === 'truth' ? 'told the TRUTH' : 'LIED'}</span></div>
         ${cardHTML(v.card, false)}
         ${v.winner !== null
           ? `<div class="panel" style="margin-bottom:12px"><h2>🎴 Cards for the next game</h2>${modePicker(v.modes, 'mode')}</div>
              <button class="btn gold" data-act="rematch">🔁 Rematch!</button>`
-          : `<button class="btn primary" data-act="next">Next round — ${nextTeller} tells ➜</button>`}`;
+          : `${Game.tied(v) ? `<p class="center muted">Tied at the top — keep playing until someone leads.</p>` : ''}
+             <button class="btn primary" data-act="next" data-round="${v.round}">Next round — ${nextTeller} tells ➜</button>`}`;
     }
     return '';
   }
@@ -325,7 +379,7 @@
     return `
       <div class="logo"><div class="faces"><span>😇</span><span>😈</span></div>
         <h1><span class="t">Truth</span> or <span class="l">Lie</span>?</h1>
-        <p>The bluffing game for two</p></div>
+        <p>The bluffing game for 2 to 8 players</p></div>
       <div class="panel stack">
         <div><label class="lbl" for="name">Your name</label>
         <input id="name" class="field" maxlength="20" placeholder="e.g. Alex" value="${esc(S.name)}" autocomplete="given-name"></div>
@@ -343,9 +397,9 @@
       </div>
       <details class="hist"><summary><span>❓ How to play</span><span></span></summary>
         <div class="panel" style="border-radius:0 0 16px 16px;border-top:0">
-          <p style="margin-top:0">Take turns being the <b>Teller</b>. The Teller secretly sees a card — an object, a fun fact or an action — and secretly picks <b>Truth</b> or <b>Lie</b>.</p>
-          <p>Then they say the card out loud: the real thing if they picked Truth, or something made up if they picked Lie.</p>
-          <p style="margin-bottom:0">The <b>Guesser</b> taps Truth or Lie. Guess right and you get the point; get fooled and the Teller gets it. First to the target wins!</p>
+          <p style="margin-top:0">Take turns being the <b>Teller</b>. The Teller secretly sees a card and secretly picks <b>Truth</b> or <b>Lie</b>, then says it out loud: the real thing, or something made up.</p>
+          <p>Everyone else is a <b>Guesser</b> and calls it. Each right call scores 1; the Teller scores 1 for every Guesser they fool. First to the target wins!</p>
+          <p style="margin-bottom:0">To lock in a choice, tap the button, then tap the <b>same button again</b>.</p>
         </div></details>`;
   }
 
@@ -355,49 +409,56 @@
     const v = d.view, me = d.you;
     const conn = S.connected ? '' : '<div class="conn">⚡ Reconnecting…</div>';
     if (v.phase === 'lobby') {
-      const full = v.players[0] && v.players[1];
+      const n = v.players.length;
+      const ready = n >= Game.MIN_PLAYERS;
       return `${topBar(`<button class="link" data-act="leave">Leave</button>`)}${conn}
         <div class="panel stack center">
           <p class="muted" style="margin:0">Room code</p>
           <div class="room-code">${esc(d.code)}</div>
           <button class="btn slim" data-act="share">🔗 Share invite link</button>
-          <div class="seats">${[0, 1].map((i) => `<div class="seat${v.players[i] ? ' filled' : ''}"><span class="em">${v.players[i] ? (i ? '🙋‍♂️' : '🙋‍♀️') : '⏳'}</span>${v.players[i] ? esc(v.players[i].name) + (me === i ? ' (you)' : '') : '<span class="muted">waiting<span class="waiting-dots"></span></span>'}</div>`).join('')}</div>
+          <div class="seats">${v.players.map((p, i) => `<div class="seat filled"><span class="em">${EMOJI_SEAT[i % EMOJI_SEAT.length]}</span>${esc(p.name)}${me === i ? ' (you)' : ''}</div>`).join('')}
+            ${n < Game.MAX_PLAYERS ? `<div class="seat"><span class="em">⏳</span><span class="muted">${n < Game.MIN_PLAYERS ? 'waiting' : 'room for more'}<span class="waiting-dots"></span></span></div>` : ''}</div>
+          <p class="muted small" style="margin:0">${n} of up to ${Game.MAX_PLAYERS} players</p>
           <div><label class="lbl" style="text-align:left">Cards to play with</label>${modePicker(v.modes || Game.MODES, 'mode')}</div>
           <div><label class="lbl" style="text-align:left">First to… points</label>${targetPicker(v)}</div>
-          <button class="btn primary" data-act="start" ${full ? '' : 'disabled'}>${full ? '🎲 Start the game!' : 'Waiting for your partner…'}</button>
+          <button class="btn primary" data-act="start" ${ready ? '' : 'disabled'}>${ready ? `🎲 Start with ${n} players` : 'Waiting for more players…'}</button>
         </div>`;
     }
     return `${topBar(`<button class="link" data-act="leave">Leave</button>`)}${conn}
       ${scoreboard(v, me, d.online)}
-      ${modesBar(v)}
-      ${roundHTML(v, me, false)}
+      ${roundHTML(v, me)}
       ${historyHTML(v)}
-      ${footer(v)}`;
+      ${menuHTML(v)}`;
   }
 
-  function modesBar(v) {
-    const m = v.modes || Game.MODES;
-    const label = Game.MODES.every((x) => m.includes(x)) ? '🌈 Mixed' : m.map((x) => MODE_INFO[x].icon + ' ' + MODE_INFO[x].label).join(' · ');
-    return `<button class="modes-bar" data-act="toggle-modes"><span>${label}</span><span class="muted">${S.showModes ? 'Done ▲' : 'Change ▼'}</span></button>
-      ${S.showModes ? `<div class="panel" style="margin-bottom:14px">${modePicker(m, 'mode')}<p class="muted small center" style="margin:6px 0 0">Changes apply from the next card.</p></div>` : ''}`;
+  function menuHTML(v) {
+    return `<button class="hist-toggle" data-act="toggle-menu" aria-expanded="${!!S.showMenu}"><span>⚙️ Options</span><span class="muted">${S.showMenu ? '▲' : '▼'}</span></button>
+      ${S.showMenu ? `<div class="panel" style="margin-top:8px">
+        <label class="lbl">Cards</label>${modePicker(v.modes || Game.MODES, 'mode')}
+        <label class="lbl" style="margin-top:12px">First to… points</label>${targetPicker(v)}
+        <div class="footer-actions"><button class="btn slim" data-act="rematch-confirm">🔁 New game</button><button class="btn slim" data-act="deck">🃏 Add cards</button></div>
+      </div>` : ''}`;
   }
 
-  function footer(v) {
-    return `<div class="footer-actions">
-      <button class="btn slim" data-act="rematch-confirm">🔁 New game</button>
-      <button class="btn slim" data-act="target-cycle">🎯 To ${v.target || '∞'}</button>
-      <button class="btn slim" data-act="deck">🃏 Cards</button>
-    </div>`;
+  function readLocalNames() {
+    const names = (S.lnames || ['', '']).slice();
+    names.forEach((_, i) => { const el = document.getElementById('n' + i); if (el) names[i] = el.value.slice(0, 20); });
+    return names;
   }
-
   function viewLocalSetup() {
-    const last = ls.get('localNames', ['', '']);
+    if (!S.lnames) {
+      const last = ls.get('localNames', []);
+      S.lnames = [last[0] || S.name || '', last[1] || ''];
+      for (let i = 2; i < Math.min(last.length, Game.MAX_PLAYERS); i++) S.lnames.push(last[i] || '');
+    }
+    const n = S.lnames.length;
     return `${topBar(`<button class="link" data-act="home">Back</button>`)}
       <div class="panel stack">
         <h2>📱 Pass &amp; play</h2>
-        <p class="muted" style="margin:0">One phone, passed back and forth. The app tells you when to hand it over — no peeking!</p>
-        <div><label class="lbl">Player 1 (tells first)</label><input id="n0" class="field" maxlength="20" value="${esc(last[0] || S.name)}" placeholder="Alex"></div>
-        <div><label class="lbl">Player 2</label><input id="n1" class="field" maxlength="20" value="${esc(last[1])}" placeholder="Sam"></div>
+        <p class="muted" style="margin:0">One phone, passed around. The screen goes blank when it’s time to hand it over — no peeking!</p>
+        <div class="stack">${S.lnames.map((nm, i) => `<div class="row" style="align-items:center"><input id="n${i}" class="field" maxlength="20" value="${esc(nm)}" placeholder="${['Alex', 'Sam', 'Diana', 'Jeff', 'Robin', 'Kit', 'Max', 'Lee'][i]}" aria-label="Player ${i + 1}${i === 0 ? ' (tells first)' : ''}">
+          ${n > Game.MIN_PLAYERS ? `<button class="rm" data-act="lremove" data-v="${i}" aria-label="Remove player ${i + 1}" style="flex:0 0 44px">✕</button>` : ''}</div>`).join('')}</div>
+        ${n < Game.MAX_PLAYERS ? '<button class="btn slim" data-act="ladd">➕ Add a player</button>' : ''}
         <div><label class="lbl">Cards to play with</label>${modePicker(S.lmodes || Game.MODES, 'lmode')}</div>
         <div><label class="lbl">First to… points</label><div class="targets">${Game.TARGETS.map((t) => `<button data-act="ltarget" data-v="${t}" class="${(S.ltarget ?? 10) === t ? 'on' : ''}">${t || '∞'}</button>`).join('')}</div></div>
         <button class="btn primary" data-act="local-start">🎲 Start</button>
@@ -407,20 +468,13 @@
   function viewLocal() {
     if (!S.local) return viewLocalSetup();
     const v = S.local.st;
-    const bar = topBar(`<button class="link" data-act="leave">Quit</button>`);
     if (S.gate) {
-      const to = S.gate === 'teller' ? v.teller : 1 - v.teller;
-      const from = 1 - to;
-      return `${bar}${scoreboard(v, null)}
-        <div class="panel gate">
-          <div class="em">${S.gate === 'teller' ? '🤫' : '🕵️'}</div>
-          <h2>Hand the phone to ${esc(v.players[to].name)}</h2>
-          <p>${esc(v.players[from].name)}, no peeking! ${S.gate === 'teller' ? 'A secret card is waiting.' : 'Time to guess.'}</p>
-          <button class="btn primary" data-act="ungate">I’m ${esc(v.players[to].name)} — show me</button>
-        </div>`;
+      if (S.gate.all) return `<button class="gate-full" data-act="ungate"><b>Show everyone</b><small>hold the phone where everyone can see</small></button>`;
+      const to = esc(v.players[S.gate.seat].name);
+      const hint = S.gate.say ? `${esc(v.players[v.teller].name)}: say it out loud, then pass the phone to ${to}` : `pass the phone to ${to}`;
+      return `<button class="gate-full" data-act="ungate"><b>I’m ${to}</b><small>${hint}</small></button>`;
     }
-    const me = v.phase === 'choose' ? v.teller : v.phase === 'guess' ? (S.localGuessing ? 1 - v.teller : v.teller) : null;
-    return `${bar}${scoreboard(v, null)}${modesBar(v)}${roundHTML(v, me, true)}${historyHTML(v)}${footer(v)}`;
+    return `${topBar(`<button class="link" data-act="leave">Quit</button>`)}${scoreboard(v, null)}${roundHTML(v, viewerSeat())}${historyHTML(v)}${menuHTML(v)}`;
   }
 
   async function loadCustom() {
@@ -442,7 +496,7 @@
       </div>
       <div class="panel" style="margin-top:14px">
         <h2>Your cards (${list ? list.length : '…'})</h2>
-        <p class="muted small" style="margin-top:0">They show up when “⭐ Our cards” is picked as a mode (on its own or mixed with others). Shared by both of you.</p>
+        <p class="muted small" style="margin-top:0">They show up when “⭐ Our cards” is picked as a mode (on its own or mixed with others). Shared by everyone.</p>
         <div class="clist">${list && list.length ? list.slice().reverse().map((c) => `
           <div class="ci"><span class="e">${esc(c.e)}</span><span class="t">${esc(c.t)}<br><span class="muted small">${CAT[c.c].label}</span></span>
           <button data-act="del-card" data-v="${esc(c.id)}">Delete</button></div>`).join('') : '<p class="muted">No custom cards yet. Inside jokes make the best ones! 😄</p>'}</div>
@@ -468,7 +522,7 @@
     // bump animation on score change
     const v = S.screen === 'online' ? S.data && S.data.view : S.local && S.local.st;
     if (v) {
-      if (prevScores) [0, 1].forEach((i) => { if (v.scores[i] > prevScores[i]) { const el = $app.querySelector(`[data-pts="${i}"]`); el && el.classList.add('bump'); } });
+      if (prevScores) v.scores.forEach((_, i) => { if (v.scores[i] > (prevScores[i] || 0)) { const el = $app.querySelector(`[data-pts="${i}"]`); el && el.classList.add('bump'); } });
       S.prevScoresShown = v.scores.slice();
     }
     // flip-in animation: show card back first, then flip to front
@@ -493,6 +547,8 @@
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled) return;
     const a = b.dataset.act, val = b.dataset.v;
+    if (a === 'pick') return pick(b.dataset.kind, val, b.dataset.key);
+    if (S.arm) { disarm(); render(); }
     switch (a) {
       case 'create': return createRoom();
       case 'join': return joinRoom(document.getElementById('code').value);
@@ -509,10 +565,8 @@
         return;
       }
       case 'start': return act('start');
-      case 'lock': buzz(); return act('lock', { choice: val });
-      case 'guess': buzz(); S.localGuessing = false; return act('guess', { guess: val });
       case 'redraw': return act('redraw');
-      case 'next': return act('next');
+      case 'next': return act('next', { round: Number(b.dataset.round) });
       case 'rematch': return act('rematch');
       case 'rematch-confirm': if (confirm('Start a new game? Scores and history reset to 0–0.')) act('rematch'); return;
       case 'target': return act('target', { target: Number(val) });
@@ -521,24 +575,21 @@
         return act('modes', { modes: toggleMode(v.modes || Game.MODES, val) });
       }
       case 'lmode': S.lmodes = toggleMode(S.lmodes || Game.MODES, val); return render();
-      case 'toggle-modes': S.showModes = !S.showModes; return render();
-      case 'target-cycle': {
-        const v = S.screen === 'local' ? S.local.st : S.data.view;
-        const i = Game.TARGETS.indexOf(v.target);
-        return act('target', { target: Game.TARGETS[(i + 1) % Game.TARGETS.length] });
-      }
-      case 'local-setup': S.screen = 'local'; S.local = null; return render();
+      case 'toggle-menu': S.showMenu = !S.showMenu; return render();
+      case 'toggle-hist': S.showHist = !S.showHist; return render();
+      case 'local-setup': S.screen = 'local'; S.local = null; S.lnames = null; return render();
+      case 'ladd': S.lnames = readLocalNames(); if (S.lnames.length < Game.MAX_PLAYERS) S.lnames.push(''); return render();
+      case 'lremove': S.lnames = readLocalNames(); if (S.lnames.length > Game.MIN_PLAYERS) S.lnames.splice(Number(val), 1); return render();
       case 'ltarget': S.ltarget = Number(val); return render();
       case 'local-start': {
-        const n0 = document.getElementById('n0').value.trim().slice(0, 20), n1 = document.getElementById('n1').value.trim().slice(0, 20);
-        ls.set('localNames', [n0, n1]);
+        const names = readLocalNames().map((n) => n.trim());
+        ls.set('localNames', names);
         if (!S.custom) await loadCustom();
         S.screen = 'local';
-        startLocal(n0, n1, S.ltarget ?? 10, S.lmodes || Game.MODES.slice());
+        startLocal(names, S.ltarget ?? 10, S.lmodes || Game.MODES.slice());
         return render();
       }
-      case 'gate-guesser': S.gate = 'guesser'; saveLocal(); return render();
-      case 'ungate': if (S.gate === 'guesser') S.localGuessing = true; S.gate = null; S.flipped = null; saveLocal(); return render();
+      case 'ungate': S.gate = null; S.flipped = null; return render();
       case 'deck': S.err = ''; S.returnTo = S.screen; S.screen = 'deck'; render(); return loadCustom();
       case 'back-game': S.screen = S.returnTo || 'home'; return render();
       case 'cat': S.newCat = val; return render();
@@ -557,6 +608,7 @@
     }
   });
   $app.addEventListener('keydown', (e) => {
+    if (e.repeat && e.target.closest && e.target.closest('.choice')) return e.preventDefault();
     if (e.key !== 'Enter') return;
     if (e.target.id === 'code') joinRoom(e.target.value);
     if (e.target.id === 'name' && !new URLSearchParams(location.search).get('room')) createRoom();
@@ -571,9 +623,11 @@
     const code = ls.get('room');
     api('POST', `/api/rooms/${code}/join`, { pid, name: S.name }).then(() => connect(code)).catch(() => { ls.set('room', null); render(); });
     render();
-  } else if (saved && saved.st && saved.st.phase !== 'lobby') {
-    S.local = { st: saved.st, used: saved.used || [] }; S.gate = saved.gate || 'teller'; S.screen = 'local';
-    if (S.gate === null && saved.st.phase === 'guess') S.gate = 'guesser';
+  } else if (saved && saved.st) {
+    const st = Game.migrate(saved.st);
+    if (st.phase !== 'lobby') {
+      S.local = { st, used: saved.used || [] }; S.gate = gateFor(st); S.screen = 'local';
+    }
     render();
   } else render();
   loadCustom().then(() => { if (S.screen !== 'deck') render(); });

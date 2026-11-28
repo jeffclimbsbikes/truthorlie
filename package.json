@@ -1,7 +1,7 @@
 {
   "name": "truthorlie",
   "version": "1.0.0",
-  "description": "Truth or Lie? A bluffing game for two",
+  "description": "Truth or Lie? A bluffing game for 2 to 8 players",
   "private": true,
   "license": "MIT",
   "engines": { "node": ">=20" },

@@ -2,31 +2,48 @@
 
 [![ci](https://github.com/jeffclimbsbikes/truthorlie/actions/workflows/ci.yml/badge.svg)](https://github.com/jeffclimbsbikes/truthorlie/actions/workflows/ci.yml)
 
-A phone-first bluffing game for two. One player draws a secret card and
-either tells the truth about it or lies; the other has to guess which. No
-accounts, no database, no dependencies: one small Node server and a static
+A phone-first bluffing game for 2 to 8 players. One player draws a secret card
+and either tells the truth about it or lies; everyone else has to guess which.
+No accounts, no database, no dependencies: one small Node server and a static
 front end.
 
 <p>
-  <img src="docs/screenshots/lobby.png" width="190" alt="Lobby with room code and card modes">
-  <img src="docs/screenshots/choose.png" width="190" alt="The Teller's secret card">
-  <img src="docs/screenshots/guess.png" width="190" alt="The Guesser picks truth or lie">
-  <img src="docs/screenshots/reveal.png" width="190" alt="Reveal and score">
+  <img src="docs/screenshots/lobby.png" width="150" alt="Online lobby with three players and card modes">
+  <img src="docs/screenshots/handoff.png" width="150" alt="Pass and play handoff: just the next player's name">
+  <img src="docs/screenshots/armed.png" width="150" alt="The Teller's card with the Lie button armed">
+  <img src="docs/screenshots/guess.png" width="150" alt="A Guesser picks truth or lie">
+  <img src="docs/screenshots/reveal.png" width="150" alt="Reveal with each guesser's result">
 </p>
 
 ## How a round works
 
-1. The **Teller** sees a secret card (the Guesser sees nothing).
+1. The **Teller** sees a secret card (everyone else sees nothing).
 2. The Teller secretly picks **Truth** or **Lie**, then says it out loud: read or
    describe the card honestly, or bluff with something different.
-3. The **Guesser** calls it: truth or lie?
-4. The card is revealed. A right call scores a point for the Guesser, a fooled
-   Guesser scores a point for the Teller.
-5. Roles swap. First to the target score (5, 10, 15, 20, or endless) wins; a
-   rematch swaps who starts.
+3. Every other player is a **Guesser** and calls it: truth or lie?
+4. The card is revealed. Each Guesser who called it right scores 1 point; the
+   Teller scores 1 point for every Guesser they fooled.
+5. The Teller role passes to the next seat, in order, and wraps around. A rematch
+   starts with the next seat.
+
+**Winning.** Pick a target score (5, 10, 15, 20, or endless). The first player to
+reach it wins. A round can award several points at once, so if two or more players
+share the top score at or above the target, nobody has won yet: keep playing rounds
+until exactly one player is ahead.
 
 The Teller can draw a different card before locking in. Cards don't repeat
 until a whole pool has been used.
+
+## Double-tap to lock in
+
+Every Truth/Lie choice, for the Teller and for each Guesser, in every mode, works
+the same way: tap a button to **arm** it (it grows and glows and says "Tap again
+to lock in"), then tap the **same button again** to commit. Tapping the other
+button switches the armed choice. An armed button disarms itself after 4 seconds
+or when you do anything else. The committing tap has to come at least 150 ms
+after the first, so an accidental double-click does nothing. The buttons use
+`aria-pressed`, hold-to-repeat on the keyboard is ignored, and a screen reader
+announces what is armed. There are no separate confirm screens.
 
 ## Card types
 
@@ -45,11 +62,19 @@ Mix and match any combination before a game or between rounds.
 ## Online rooms vs pass and play
 
 - **Online room**: one player creates a room and shares the 4-letter code or
-  invite link; the other joins from their own phone. State syncs over
-  Server-Sent Events, and each player only ever receives what they are allowed
-  to see. Rooms are kept on the server for 14 days after last use.
-- **Pass and play**: both players share one phone. The game runs entirely in
-  the browser, with a hand-over screen between Teller and Guesser.
+  invite link; up to 7 more join from their own phones (the lobby shows who is in;
+  anyone can start once there are at least two). Nobody can join after the game
+  starts, but players can reconnect to their seat. State syncs over Server-Sent
+  Events, and each player only ever receives what they are allowed to see:
+  guessers never see the card, the Teller's choice, or each other's guesses until
+  the reveal. Rooms are kept on the server for 14 days after last use. Rooms
+  saved by older (two-player) versions are migrated when the server starts.
+- **Pass and play**: everyone shares one phone. Add or remove names (2 to 8)
+  before starting. Whenever the phone must change hands the whole screen goes
+  blank except for one big button, "I'm Diana", with a small hint saying who to
+  pass it to. Nothing secret is shown until that tap: not the card, not the
+  Teller's choice, not the previous guesser's pick. The sequence is Teller, each
+  Guesser in turn, then a "Show everyone" screen for the reveal.
 
 ## Run it locally
 
@@ -59,8 +84,8 @@ Requires Node 20 or newer. No `npm install` needed.
 DATA_DIR=./.data PORT=8000 node server.js      # or: npm start
 ```
 
-Open http://localhost:8000. To try online mode, open it in two browser windows
-(or one normal and one private window) so they get different player ids.
+Open http://localhost:8000. To try online mode, open it in several browser
+windows (or normal and private windows) so they get different player ids.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -68,7 +93,7 @@ Open http://localhost:8000. To try online mode, open it in two browser windows
 | `DATA_DIR` | `/data` | Where `rooms.json` and `custom.json` (your own cards) are written; must be writable |
 
 ```sh
-npm test      # rules and deck tests (node:test)
+npm test      # rules, deck and server API tests (node:test)
 ```
 
 ## Docker
@@ -87,12 +112,12 @@ replace its `labels` with `ports: ["8000:8000"]`.
 
 ```
 server.js          HTTP server: static files, JSON API, SSE rooms, persistence
-public/game.js     shared rules (state machine, card drawing); used by server and browser
+public/game.js     shared rules (state machine, scoring, double-tap logic, old-state migration, card drawing); used by server and browser
 public/deck.js     built-in object / fact / action / about-me / would-you-rather cards
 public/pictures.js picture deck metadata (points at public/pics/)
 public/app.js      the whole client UI (online rooms, pass and play, card editor)
 public/pics/       bundled photos (see CREDITS.md)
-tests/             rules and deck tests
+tests/             rules, deck and server API tests
 docs/screenshots/  the images above
 ```
 

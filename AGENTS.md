@@ -5,7 +5,7 @@ symlink to this file.
 
 ## What this is
 
-Truth or Lie?, a phone-first bluffing game for two. A dependency-free Node
+Truth or Lie?, a phone-first bluffing game for 2 to 8 players. A dependency-free Node
 server (`server.js`) serves the static client in `public/` and runs online
 rooms over Server-Sent Events. `public/game.js` holds the rules and is shared
 by the server and the browser (pass and play). `README.md` has the full picture.

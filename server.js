@@ -19,7 +19,34 @@ const CATS = ['object', 'fact', 'action', 'about', 'wyr'];
 function load(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
-let rooms = load(ROOMS_FILE, {}); // code -> {code, state, seats:[pid|null,pid|null], used:[], touched}
+// Bring a saved room (any older shape: two fixed seats, a single guess) up to date, or null if it is unusable.
+function migrateRoom(code, r) {
+  try {
+    if (!r || typeof r !== 'object' || !r.state) return null;
+    const rawPlayers = Array.isArray(r.state.players) ? r.state.players : [];
+    const rawSeats = Array.isArray(r.seats) ? r.seats : [];
+    const keep = rawPlayers.map((p, i) => i).filter((i) => rawPlayers[i] && typeof rawSeats[i] === 'string');
+    if (!keep.length) return null;
+    r.state.players = keep.map((i) => rawPlayers[i]);
+    r.state.scores = keep.map((i) => (Array.isArray(r.state.scores) ? r.state.scores[i] : 0));
+    r.seats = keep.map((i) => rawSeats[i]);
+    const remap = (x) => (Number.isInteger(x) ? keep.indexOf(x) : x);
+    r.state.teller = Math.max(remap(r.state.teller), 0);
+    r.state.starter = Math.max(remap(r.state.starter), 0);
+    r.state = Game.migrate(r.state);
+    r.code = code;
+    r.used = Array.isArray(r.used) ? r.used : [];
+    r.touched = Number(r.touched) || Date.now();
+    return r;
+  } catch (e) { console.error('dropping unreadable room', code, e.message); return null; }
+}
+function loadRooms() {
+  const raw = load(ROOMS_FILE, {});
+  const out = {};
+  if (raw && typeof raw === 'object') for (const [code, r] of Object.entries(raw)) { const m = migrateRoom(code, r); if (m) out[code] = m; }
+  return out;
+}
+let rooms = loadRooms(); // code -> {code, state, seats:[pid] (parallel to state.players), used:[], touched}
 let custom = load(CUSTOM_FILE, []); // [{id, c, e, t}]
 const saveTimers = {};
 function save(file, getData) {
@@ -60,7 +87,7 @@ function newCode() {
 function seatOf(room, pid) { return room.seats.indexOf(pid); }
 function online(code) {
   const room = rooms[code];
-  const on = [false, false];
+  const on = room.seats.map(() => false);
   for (const c of clients[code] || []) { const s = seatOf(room, c.pid); if (s >= 0) on[s] = true; }
   return on;
 }
@@ -142,8 +169,9 @@ async function handle(req, res) {
     if (!validPid(b.pid)) return send(res, 400, { error: 'bad player id' });
     const code = newCode();
     const state = Game.newState();
-    state.players[0] = { name: cleanName(b.name) };
-    rooms[code] = { code, state, seats: [b.pid, null], used: [], touched: Date.now() };
+    state.players.push({ name: cleanName(b.name) });
+    state.scores.push(0);
+    rooms[code] = { code, state, seats: [b.pid], used: [], touched: Date.now() };
     saveRooms();
     return send(res, 200, { code });
   }
@@ -157,9 +185,13 @@ async function handle(req, res) {
     const b = await readBody(req);
     if (!validPid(b.pid)) return send(res, 400, { error: 'bad player id' });
     let seat = seatOf(room, b.pid);
-    if (seat < 0) seat = room.seats.indexOf(null);
-    if (seat < 0) return send(res, 409, { error: 'This room already has two players.' });
-    room.seats[seat] = b.pid;
+    if (seat < 0) {
+      if (room.state.phase !== 'lobby') return send(res, 409, { error: 'That game has already started.' });
+      if (room.seats.length >= Game.MAX_PLAYERS) return send(res, 409, { error: `This room is full (${Game.MAX_PLAYERS} players).` });
+      seat = room.seats.length;
+      room.seats.push(b.pid);
+      room.state.scores.push(0);
+    }
     room.state.players[seat] = { name: cleanName(b.name || (room.state.players[seat] || {}).name) };
     room.touched = Date.now();
     saveRooms();
